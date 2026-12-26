@@ -950,9 +950,9 @@ private fun EditScreen(
                 val bad = when {
                     nTrim.isEmpty() -> "Enter a title."
                     cat == ItemCategory.LOGIN && pass.isEmpty() -> "Enter a password."
-                    cat == ItemCategory.CARD && !Regex("^\d{12,16}$").matches(num) -> "Card number must be 12 to 16 digits."
+                   cat == ItemCategory.CARD && !Regex("^\\d{12,16}$").matches(num) -> "Card number must be 12 to 16 digits."
                     cat == ItemCategory.CARD && !Regex("^(0?[1-9]|1[0-2])$").matches(mm) -> "Month must be 1 to 12."
-                    cat == ItemCategory.CARD && !Regex("^(\d\d|20\d\d)$").matches(yy) -> "Enter the year as 2 or 4 digits."
+                    cat == ItemCategory.CARD && !Regex("^(\\d\\d|20\\d\\d)$").matches(yy) -> "Enter the year as 2 or 4 digits."
                     cat == ItemCategory.BANK && acc.isBlank() && iban.isBlank() -> "Enter an account number or IBAN."
                     else -> ""
                 }
