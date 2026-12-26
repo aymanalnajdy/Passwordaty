@@ -79,7 +79,7 @@ fun normalizeDigits(s: String): String =
     buildString {
         for (ch in s) {
             when (ch) {
-                in '٠'..'٩' -> append((ch - '٠') + '0'.code)
+                in '٠'..'٩' -> append('0' + (ch - '٠'))
                 in '0'..'9' -> append(ch)
             }
         }
