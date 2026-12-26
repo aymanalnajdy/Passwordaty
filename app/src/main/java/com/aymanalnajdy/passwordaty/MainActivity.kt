@@ -70,6 +70,7 @@ fun PasswordatyApp(activity: FragmentActivity) {
     var lastActivity by remember { mutableStateOf(System.currentTimeMillis()) }
     var statusMsg by remember { mutableStateOf("") }
     var showThemes by remember { mutableStateOf(false) }
+    var bioEnabled by remember { mutableStateOf(store.biometricEnabled) }
 
     fun touch() { lastActivity = System.currentTimeMillis() }
 
@@ -337,6 +338,7 @@ fun PasswordatyApp(activity: FragmentActivity) {
                                 store = store,
                                 notice = statusMsg,
                                 canUseBio = canUseBiometric(),
+                                bioEnabled = bioEnabled,
                                 onBack = { statusMsg = ""; touch(); screen = Screen.LIST },
                                 onToggleBio = { enable ->
                                     if (enable) {
@@ -344,12 +346,14 @@ fun PasswordatyApp(activity: FragmentActivity) {
                                         promptBiometric(
                                             onSuccess = {
                                                 store.saveBiometricKey(k)
+                                                bioEnabled = true
                                                 statusMsg = "Biometric unlock enabled."
                                             },
                                             onError = { statusMsg = it }
                                         )
                                     } else {
                                         store.clearBiometricKey()
+                                        bioEnabled = false
                                         statusMsg = "Biometric unlock disabled."
                                     }
                                 },
@@ -950,7 +954,7 @@ private fun EditScreen(
                 val bad = when {
                     nTrim.isEmpty() -> "Enter a title."
                     cat == ItemCategory.LOGIN && pass.isEmpty() -> "Enter a password."
-                   cat == ItemCategory.CARD && !Regex("^\\d{12,16}$").matches(num) -> "Card number must be 12 to 16 digits."
+                    cat == ItemCategory.CARD && !Regex("^\\d{12,16}$").matches(num) -> "Card number must be 12 to 16 digits."
                     cat == ItemCategory.CARD && !Regex("^(0?[1-9]|1[0-2])$").matches(mm) -> "Month must be 1 to 12."
                     cat == ItemCategory.CARD && !Regex("^(\\d\\d|20\\d\\d)$").matches(yy) -> "Enter the year as 2 or 4 digits."
                     cat == ItemCategory.BANK && acc.isBlank() && iban.isBlank() -> "Enter an account number or IBAN."
@@ -1000,6 +1004,7 @@ private fun SettingsScreen(
     store: VaultStore,
     notice: String,
     canUseBio: Boolean,
+    bioEnabled: Boolean,
     onBack: () -> Unit,
     onToggleBio: (Boolean) -> Unit,
     onChangePassword: () -> Unit
@@ -1008,7 +1013,6 @@ private fun SettingsScreen(
     var nameSavedMsg by remember { mutableStateOf("") }
     var autoLock by remember { mutableStateOf(store.autoLockMs) }
     var autoClear by remember { mutableStateOf(store.autoClearClipboard) }
-    var bioEnabled by remember { mutableStateOf(store.biometricEnabled) }
     val options = listOf(
         60_000L to "1 minute",
         120_000L to "2 minutes",
@@ -1065,7 +1069,7 @@ private fun SettingsScreen(
                 }
                 if (canUseBio) {
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                        Checkbox(checked = bioEnabled, onCheckedChange = { bioEnabled = it; onToggleBio(it) })
+                        Checkbox(checked = bioEnabled, onCheckedChange = { onToggleBio(it) })
                         Text("Unlock with Fingerprint / Face")
                     }
                 }
