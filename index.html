@@ -1,0 +1,365 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Passwordaty</title>
+<link rel="manifest" href="manifest.json">
+<meta name="theme-color" content="#0b6e6e">
+<meta name="description" content="Passwordaty — encrypted local password, credit card, and bank account vault.">
+<link href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:wght@400;700&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#e9eef0;--card:#fff;--ink:#14272e;--mute:#566a72;--line:#c5d1d6;--acc:#0b6e6e;--on:#fff;--bad:#b3261e;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);color-scheme:light}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#0f1c21;--card:#172a31;--ink:#e6eff1;--mute:#9db2b9;--line:#2f464f;--acc:#4cc3bb;--on:#06201f;--bad:#ff8a80;color-scheme:dark}}
+:root[data-theme=dark]{--bg:#0f1c21;--card:#172a31;--ink:#e6eff1;--mute:#9db2b9;--line:#2f464f;--acc:#4cc3bb;--on:#06201f;--bad:#ff8a80;color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.4 'Atkinson Hyperlegible',system-ui,sans-serif}
+main{max-width:460px;margin:auto;padding:20px 16px}
+h1{font-size:26px;margin:8px 0}
+h2{font-size:18px;margin:20px 0 8px}
+p{color:var(--mute)}
+label{display:block;margin-bottom:6px}
+input,textarea,select{width:100%;padding:12px;margin:4px 0 10px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink);font:inherit}
+button{font:inherit;padding:10px 14px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--ink);cursor:pointer}
+button.p{background:var(--acc);border-color:var(--acc);color:var(--on);font-weight:700}
+button.d{color:var(--bad)}
+:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.grow{flex:1}
+.grid{display:grid;grid-template-columns:1fr;gap:10px}
+.item{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px}
+.item b,.item span{display:block;overflow-wrap:anywhere}
+.item span{color:var(--mute);margin-bottom:8px}
+.panel{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px;margin:12px 0}
+.fld{margin-bottom:6px}.fld small{color:var(--mute)}.fld .grow{min-width:0;overflow-wrap:anywhere}
+.cnt{border:1px solid var(--line);border-radius:6px;padding:2px 8px;background:var(--card)}
+.boxes{display:flex;flex-wrap:wrap;gap:8px 14px;margin:8px 0 12px}.boxes>div{display:flex;gap:4px;flex:1 1 150px}.boxes .bx{margin:0;padding:10px 0;min-width:0;text-align:center}
+.sug{flex-direction:column;align-items:stretch;gap:2px;margin:-6px 0 10px}.sug button{text-align:left}
+.err{color:var(--bad);min-height:1.4em}
+.ok{color:var(--acc);font-weight:700}
+.gen-row{display:flex;align-items:center;gap:10px;margin:6px 0 10px}
+.gen-row input[type=range]{flex:1;margin:0;padding:0;accent-color:var(--acc)}
+.tp-btn.active{outline:3px solid var(--acc);outline-offset:1px;font-weight:700}
+@media(min-width:720px){
+  main{max-width:900px;padding:24px 20px}
+  .grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+</style>
+</head>
+<body>
+<main id="app"></main>
+<script>
+const K='vault-v1',K_THEME='vault-theme',K_LOCK='vault-autolock',K_CLEAR='vault-autoclear',K_NAME='vault-name';
+const app=document.getElementById('app'),enc=new TextEncoder();
+let key=null,raw=null,meta=null,items=[],last=Date.now(),clearTimer=null,cat='all';
+const $=id=>document.getElementById(id);
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const b64=u=>btoa(Array.from(new Uint8Array(u),c=>String.fromCharCode(c)).join(''));
+const un=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
+
+function prefGet(k,def){try{const v=localStorage.getItem(k);return v===null?def:v}catch(e){return def}}
+function prefSet(k,v){try{localStorage.setItem(k,v);return true}catch(e){return false}}
+function getAutoLockMs(){const v=Number(prefGet(K_LOCK,'120000'));return Number.isFinite(v)?v:120000}
+function isAutoClear(){return prefGet(K_CLEAR,'1')!=='0'}
+function getDefaultName(){return prefGet(K_NAME,'').trim()}
+
+function stored(){try{return{ok:true,v:localStorage.getItem(K)}}catch(e){return{ok:false}}}
+async function derive(pw,s){const base=await crypto.subtle.importKey('raw',enc.encode(pw),'PBKDF2',false,['deriveKey']);
+ return crypto.subtle.deriveKey({name:'PBKDF2',salt:s,iterations:600000,hash:'SHA-256'},base,{name:'AES-GCM',length:256},false,['encrypt','decrypt'])}
+const rnd=n=>crypto.getRandomValues(new Uint8Array(n));
+const clean=k=>k.toUpperCase().replace(/[^A-Z0-9]/g,'');
+const newRecovery=()=>Array.from(rnd(24),r=>'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'[r&31]).join('').match(/.{4}/g).join('-');
+const aes=r=>crypto.subtle.importKey('raw',r,'AES-GCM',false,['encrypt','decrypt']);
+async function seal(k,bytes){const iv=rnd(12);return{iv:b64(iv),data:b64(await crypto.subtle.encrypt({name:'AES-GCM',iv},k,bytes))}}
+const unseal=(k,o)=>crypto.subtle.decrypt({name:'AES-GCM',iv:un(o.iv)},k,un(o.data));
+async function wrap(secret,r){const s=rnd(16);return{s:b64(s),...await seal(await derive(secret,s),r)}}
+async function openVault(o,secret,rec){let r=null,k;
+ if(o.wp){const w=rec?o.wr:o.wp;r=new Uint8Array(await unseal(await derive(rec?clean(secret):secret,un(w.s)),w));k=await aes(r)}
+ else k=await derive(secret,un(o.salt));
+ const list2=JSON.parse(new TextDecoder().decode(await unseal(k,o)));if(!Array.isArray(list2))throw 0;
+ return{r,k,list2,m:o.wp?{wp:o.wp,wr:o.wr,hint:o.hint||''}:null}}
+async function save(next){localStorage.setItem(K,JSON.stringify({...meta,...await seal(key,enc.encode(JSON.stringify(next)))}));items=next}
+function use(v){raw=v.r;key=v.k;items=v.list2;meta=v.m;last=Date.now()}
+function lock(){key=raw=meta=null;items=[];gate()}
+
+async function copySecret(text,label,statusEl,btn){
+ try{
+  await navigator.clipboard.writeText(text);
+  if(statusEl)statusEl.textContent=label+' copied'+(isAutoClear()?' (clears in 30s).':'.');
+  if(btn){const prev=btn.textContent;btn.textContent='Copied';setTimeout(()=>{if(btn.isConnected)btn.textContent=prev},1500)}
+  if(clearTimer)clearTimeout(clearTimer);
+  if(isAutoClear()){
+   clearTimer=setTimeout(async()=>{
+    try{const cur=await navigator.clipboard.readText();if(cur===text)await navigator.clipboard.writeText('')}
+    catch(e){try{await navigator.clipboard.writeText('')}catch(_){}}
+   },30000);
+  }
+ }catch(e){
+  if(statusEl)statusEl.textContent='Copy is blocked here. Tap Show and copy by hand.';
+ }
+}
+
+const pwInput=(id,ph)=>`<input id="${id}" type="password" placeholder="${ph}" autocomplete="off">`;
+function pwProblem(pw,again){return pw.length<8?'Use at least 8 characters.':pw!==again?'The two passwords do not match.':''}
+
+function setup(old,oldPw){const rk=newRecovery();
+ app.innerHTML=`<h1>${old?'Add recovery options':'Passwordaty'}</h1>${old?'':`<p>Create a master password (8 characters or more).</p>${pwInput('m','Master password')}${pwInput('m2','Repeat master password')}`}
+ <label>Password hint (shown to anyone at the lock screen)<input id="h" autocomplete="off" maxlength="80"></label>
+ <p>Recovery key. It resets a forgotten password, so write it down and keep it away from this phone.</p>
+ <div class="item"><b>${rk}</b><div style="margin-top:8px"><button id="ck">Copy recovery key</button></div></div>
+ <label class="row" style="margin-top:10px"><input id="ok" type="checkbox" style="width:auto;margin:0"> I saved the recovery key</label>
+ <p><button class="p" id="go">${old?'Save':'Create vault'}</button></p><p class="err" id="e" role="alert"></p>${old?'':'<button id="rs">Restore from backup</button>'}`;
+ $('ck').onclick=async()=>{try{await navigator.clipboard.writeText(rk);$('ck').textContent='Copied'}catch(e){$('ck').textContent='Copy blocked, write it down'}};
+ if(!old)$('rs').onclick=restore;
+ $('go').onclick=async()=>{const pw=old?oldPw:$('m').value,hint=$('h').value.trim(),err=t=>$('e').textContent=t;
+  const bad=old?'':pwProblem(pw,$('m2').value);if(bad)return err(bad);
+  if(hint&&hint.toLowerCase().includes(pw.toLowerCase()))return err('The hint must not contain the password.');
+  if(!$('ok').checked)return err('Save the recovery key, then tick the box.');
+  $('go').disabled=true;
+  try{const r=rnd(32),v={r,k:await aes(r),list2:old||[],m:{wp:await wrap(pw,r),wr:await wrap(clean(rk),r),hint}};
+   use(v);await save(v.list2);list()}
+  catch(e){key=null;$('go').disabled=false;err('Could not save in this browser.')}}}
+
+function reset(){app.innerHTML=`<h1>New master password</h1>${pwInput('m','New master password')}${pwInput('m2','Repeat it')}
+ <label>Password hint<input id="h" autocomplete="off" maxlength="80" value="${esc(meta.hint)}"></label>
+ <div class="row"><button class="p" id="go">Save password</button></div><p class="err" id="e" role="alert"></p>`;
+ $('go').onclick=async()=>{const pw=$('m').value,hint=$('h').value.trim(),bad=pwProblem(pw,$('m2').value)||(hint&&hint.toLowerCase().includes(pw.toLowerCase())?'The hint must not contain the password.':'');
+  if(bad)return $('e').textContent=bad;
+  const before=meta;
+  try{meta={...meta,wp:await wrap(pw,raw),hint};await save(items);list()}catch(e){meta=before;$('e').textContent='Not saved.'}}}
+
+function changePassword(){app.innerHTML=`<div class="row"><h1 class="grow">Change master password</h1><button id="back">Back</button></div>
+ <div class="panel">
+  <label>New master password${pwInput('nm','New master password')}</label>
+  <label>Repeat new password${pwInput('nm2','Repeat new password')}</label>
+  <label>Password hint<input id="nh" autocomplete="off" maxlength="80" value="${esc(meta&&meta.hint?meta.hint:'')}"></label>
+  <div class="row"><button class="p" id="cpw">Save new password</button><button id="cn">Cancel</button></div>
+  <p class="err" id="ce" role="alert"></p>
+ </div>`;
+ $('back').onclick=settings;
+ $('cn').onclick=settings;
+ $('cpw').onclick=async()=>{
+  const pw=$('nm').value,hint=$('nh').value.trim();
+  const bad=pwProblem(pw,$('nm2').value)||(hint&&hint.toLowerCase().includes(pw.toLowerCase())?'The hint must not contain the password.':'');
+  if(bad){$('ce').textContent=bad;return}
+  if(!raw){$('ce').textContent='Vault key unavailable. Unlock again and try.';return}
+  const before=meta;$('cpw').disabled=true;
+  try{meta={...meta,wp:await wrap(pw,raw),hint};await save(items);settings('Master password updated.')}
+  catch(e){meta=before;$('cpw').disabled=false;$('ce').textContent='Could not update password.'}
+ }}
+
+function forgot(o){app.innerHTML=`<h1>Forgot password</h1><label>Recovery key<input id="r" autocomplete="off" autocapitalize="characters"></label>
+ <div class="row"><button class="p" id="go">Continue</button><button id="c">Back</button></div><p class="err" id="e" role="alert"></p>`;
+ $('c').onclick=gate;
+ $('go').onclick=async()=>{try{use(await openVault(o,$('r').value,true));reset()}catch(e){$('e').textContent='That recovery key does not match.'}}}
+
+function gate(){const s=stored();
+ if(!s.ok){app.innerHTML='<h1>Passwordaty</h1><p class="err">This browser blocks storage, so nothing can be saved. Open the page in a normal (not private) window.</p>';return}
+ if(!s.v)return setup();
+ let o={};try{o=JSON.parse(s.v)}catch(e){}
+ app.innerHTML=`<h1>Passwordaty</h1><p>Enter your master password to unlock.</p>${o.hint?`<p>Hint: <b>${esc(o.hint)}</b></p>`:''}
+ ${pwInput('m','Master password')}<div class="row"><button class="p" id="go">Unlock</button>${o.wr?'<button id="fg">Forgot password?</button>':''}</div>
+ <p class="err" id="e" role="alert"></p><div class="row"><button id="rs">Restore from backup</button><button class="d" id="wipe">Erase vault</button></div>`;
+ const go=async()=>{const pw=$('m').value;$('go').disabled=true;
+  try{const v=await openVault(o,pw);use(v);v.m?list():setup(v.list2,pw)}
+  catch(e){key=null;$('go').disabled=false;$('e').textContent='Wrong password, or the saved vault is damaged.'}};
+ $('go').onclick=go;$('m').onkeydown=e=>{if(e.key==='Enter')go()};
+ if(o.wr)$('fg').onclick=()=>forgot(o);
+ $('rs').onclick=restore;
+ confirmBtn($('wipe'),'Tap again to erase everything',()=>{localStorage.removeItem(K);gate()})}
+
+function confirmBtn(b,msg,fn){let armed=false;b.onclick=()=>{if(armed)fn();else{armed=true;b.textContent=msg}}}
+
+const T={
+ login:['Account',[['u','Username'],['p','Password',1]]],
+ card:['Credit card',[['b','Bank name'],['h','Name on card'],['num','Card number',1],['mm','Expiry month (MM)'],['yy','Expiry year (YY)'],['cvv','CVV',1]]],
+ bank:['Bank account',[['b','Bank name'],['h','Account holder name'],['acc','Account number',1],['iban','IBAN',1]]]
+};
+
+const TH={Auto:0,Snow:'f6f7f9 ffffff 17202a 5b6673 d3d9e0 2456d6 ffffff',Sand:'f3ecdf fffaf0 33281a 6e5f4a d9ccb4 8a5208 ffffff',Mint:'e6f4ee ffffff 123328 4c6b60 bfdcd0 0b7a58 ffffff',Rose:'fbecef ffffff 3a1622 7a5560 ecc9d2 b0234f ffffff',Lavender:'f0ecfa ffffff 251b40 615880 d5ccee 5b3cc4 ffffff',Sky:'e5f2fb ffffff 0f2a3d 4b6577 bfdaec 0369a1 ffffff',Aluminum:'dde1e5 f4f6f8 20272e 525d67 b7bfc7 37506a ffffff',Midnight:'0d1326 172039 e8ecf8 9aa6c4 2c3859 7aa2ff 0b1020',Black:'000000 121212 f2f2f2 a6a6a6 2e2e2e ffffff 000000',Forest:'0e1d15 173023 e7f3ea 9dbaa6 2c4c39 6fd08c 06210f',Plum:'1d1022 2e1a36 f5e9f7 bfa3c6 4a2f55 e58cf0 26092b',Ocean:'06222b 0d3441 e3f6fa 93bcc6 1e5261 38d0e8 032027',Ember:'1f1210 33201c fbeae5 c7a49b 533530 ff8a65 2b0c04',Gold:'17150f 26231a f7f1df bdb394 454030 e8c35a 241c00'};
+function currentTheme(){return prefGet(K_THEME,'Auto')}
+function theme(n){const c=TH[n]?TH[n].split(' '):null;['bg','card','ink','mute','line','acc','on'].forEach((v,j)=>c?document.documentElement.style.setProperty('--'+v,'#'+c[j]):document.documentElement.style.removeProperty('--'+v));prefSet(K_THEME,n)}
+function themes(){const p=$('tp');if(p.innerHTML){p.innerHTML='';return}
+ const cur=currentTheme();
+ p.innerHTML=Object.keys(TH).map(n=>`<button data-t="${n}" class="tp-btn ${n===cur?'active':''}" style="${TH[n]?`background:#${TH[n].split(' ')[0]};color:#${TH[n].split(' ')[2]};border-color:#${TH[n].split(' ')[5]}`:''}">${n}</button>`).join('');
+ p.querySelectorAll('button').forEach(b=>b.onclick=()=>{theme(b.dataset.t);p.innerHTML=''})}
+theme(currentTheme());
+
+function settings(notice){
+ const curLock=String(getAutoLockMs());
+ const curClear=isAutoClear();
+ const curName=getDefaultName();
+ app.innerHTML=`<div class="row"><h1 class="grow">Settings</h1><button id="back">Back</button></div>
+ ${notice?`<p class="ok" role="status">${esc(notice)}</p>`:''}
+ <div class="panel">
+  <h2 style="margin-top:0">Default holder name</h2>
+  <p style="margin:4px 0 8px">Auto-fills "Name on card" and "Account holder name" when adding a new card or bank account.</p>
+  <label>My name<input id="dn" value="${esc(curName)}" placeholder="e.g. Ayman Alnajdy" autocomplete="name"></label>
+  <div class="row"><button class="p" id="sn">Save name</button><span id="nm-msg" class="ok" role="status"></span></div>
+ </div>
+ <div class="panel">
+  <h2 style="margin-top:0">Security &amp; Timer</h2>
+  <label>Auto-lock after inactivity
+   <select id="al">
+    <option value="60000" ${curLock==='60000'?'selected':''}>1 minute</option>
+    <option value="120000" ${curLock==='120000'?'selected':''}>2 minutes (default)</option>
+    <option value="300000" ${curLock==='300000'?'selected':''}>5 minutes</option>
+    <option value="600000" ${curLock==='600000'?'selected':''}>10 minutes</option>
+    <option value="0" ${curLock==='0'?'selected':''}>Never</option>
+   </select>
+  </label>
+  <p style="margin:-4px 0 10px;font-size:14px">Switching apps will not lock immediately—only inactivity past your chosen timer locks the vault.</p>
+  <label class="row"><input id="ac" type="checkbox" style="width:auto;margin:0" ${curClear?'checked':''}> Clear copied secrets after 30 seconds</label>
+  <p id="sec-msg" class="ok" role="status" style="margin:8px 0 0"></p>
+ </div>
+ <div class="panel">
+  <h2 style="margin-top:0">Master password</h2>
+  <p style="margin:4px 0 10px">Update your master password and hint without losing saved items.</p>
+  <button id="go-cpw">Change master password</button>
+ </div>`;
+ $('back').onclick=list;
+ $('sn').onclick=()=>{prefSet(K_NAME,$('dn').value.trim());$('nm-msg').textContent='Saved.'};
+ $('dn').onkeydown=e=>{if(e.key==='Enter')$('sn').click()};
+ $('al').onchange=()=>{prefSet(K_LOCK,$('al').value);last=Date.now();$('sec-msg').textContent='Auto-lock updated.'};
+ $('ac').onchange=()=>{prefSet(K_CLEAR,$('ac').checked?'1':'0');$('sec-msg').textContent='Clipboard setting updated.'};
+ $('go-cpw').onclick=changePassword;
+}
+
+function list(){app.innerHTML=`<div class="row"><h1 class="grow">Passwordaty</h1><button id="th">Themes</button><button id="st">Settings</button><button id="lk">Lock</button></div><div class="row" id="tp" style="margin-bottom:8px"></div>
+ <input id="q" placeholder="Search title, username, holder, bank, or notes" type="search"><div class="row" id="f">${[['all','All'],...Object.entries(T).map(([k,v])=>[k,v[0]])].map(([k,l])=>`<button data-c="${k}" class="${k===cat?'p':''}" aria-pressed="${k===cat}">${l}</button>`).join('')}</div>
+ <p class="row"><button class="p" id="add">Add new</button><button id="bu">Back up</button><button id="rs">Restore</button></p><p id="msg" role="status"></p><div id="l"></div>`;
+ $('lk').onclick=lock;$('th').onclick=themes;$('st').onclick=()=>settings();$('bu').onclick=backup;$('rs').onclick=restore;$('add').onclick=()=>edit(-1);$('q').oninput=draw;
+ $('f').querySelectorAll('button').forEach(b=>b.onclick=()=>{cat=b.dataset.c;list()});draw()}
+
+function renderCard(i){
+ const x=items[i],k=x.k||'login';
+ return `<div class="item"><div class="row"><b class="grow">${esc(x.n)}</b><button data-e="${i}">Edit</button></div><span>${T[k][0]}</span>`+
+  T[k][1].filter(([f])=>x[f]).map(([f,l,sec])=>`<div class="row fld"><div class="grow"><small>${l}</small><div id="v${i}${f}">${sec?'••••••••':esc(x[f])}</div></div>${sec?`<button data-s="${f}" data-i="${i}">Show</button>`:''}<button data-c="${f}" data-l="${esc(l)}" data-i="${i}" aria-label="Copy ${esc(l)}">Copy</button></div>`).join('')+
+  (x.t?`<span>${esc(x.t)}</span>`:'')+'</div>';
+}
+
+function draw(){
+ const q=$('q').value.toLowerCase();
+ const match=i=>{const x=items[i],k=x.k||'login';
+  if(cat!=='all'&&cat!==k)return false;
+  return (x.n+' '+(x.u||'')+' '+(x.h||'')+' '+(k==='login'?'':(x.b||''))+' '+(x.t||'')).toLowerCase().includes(q);
+ };
+ const idxs=items.map((_,i)=>i).filter(match);
+ let html='';
+ const bankIdxs=idxs.filter(i=>(items[i].k||'login')!=='login').sort((a,b)=>((items[a].b||'').trim()||'No bank name').toLowerCase().localeCompare(((items[b].b||'').trim()||'No bank name').toLowerCase()));
+ const loginIdxs=idxs.filter(i=>(items[i].k||'login')==='login').sort((a,b)=>items[a].n.toLowerCase().localeCompare(items[b].n.toLowerCase()));
+ if(bankIdxs.length){
+  const groups=[];
+  bankIdxs.forEach(i=>{const g=(items[i].b||'').trim()||'No bank name';const lastG=groups[groups.length-1];if(lastG&&lastG.name.toLowerCase()===g.toLowerCase())lastG.items.push(i);else groups.push({name:g,items:[i]})});
+  html+=groups.map(g=>`<h2>${esc(g.name)}</h2><div class="grid">${g.items.map(renderCard).join('')}</div>`).join('');
+ }
+ if(loginIdxs.length){
+  html+=(cat==='all'?'<h2>Accounts</h2>':'')+'<div class="grid">'+loginIdxs.map(renderCard).join('')+'</div>';
+ }
+ $('l').innerHTML=html||`<p>${items.length?'Nothing matches.':'Nothing saved yet. Tap Add new.'}</p>`;
+ $('l').querySelectorAll('button').forEach(b=>b.onclick=()=>{
+  const d=b.dataset;
+  if(d.e!==undefined)return edit(+d.e);
+  const x=items[d.i];
+  if(d.s){const on=b.textContent==='Show';$('v'+d.i+d.s).textContent=on?x[d.s]:'••••••••';b.textContent=on?'Hide':'Show';return}
+  copySecret(d.c==='num'?digits(x.num):x[d.c],d.l||'Value',$('msg'),b);
+ });
+}
+
+function gen(len=16){
+ const c='abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789!@#$%&*?';let out='';
+ while(out.length<len){const r=crypto.getRandomValues(new Uint8Array(1))[0];if(r<256-256%c.length)out+=c[r%c.length]}
+ return out;
+}
+const digits=s=>String(s||'').replace(/[٠-٩]/g,c=>c.charCodeAt(0)-1632).replace(/\D/g,'');
+const numBoxes=(l,v)=>`<div>${l} <b id="cnt" class="cnt" aria-live="polite"></b><input type="hidden" id="num" value="${digits(v).slice(0,16)}"><div class="boxes">${[0,1,2,3].map(g=>`<div>${[0,1,2,3].map(j=>`<input class="bx" inputmode="numeric" autocomplete="off" aria-label="Digit ${g*4+j+1}" value="${digits(v)[g*4+j]||''}">`).join('')}</div>`).join('')}</div></div>`;
+function wireBoxes(){const bx=[...app.querySelectorAll('.bx')];
+ const sync=()=>{$('num').value=bx.map(b=>b.value).join('');$('cnt').textContent=$('num').value.length+' / 16'};
+ const fill=(at,d)=>{if(d.length>=12){at=0;bx.forEach(b=>b.value='')}d.slice(0,16-at).split('').forEach((c,j)=>bx[at+j].value=c);bx[Math.min(at+d.length,15)].focus();sync()};
+ bx.forEach((b,n)=>{b.onfocus=()=>b.select();
+  b.onpaste=e=>{e.preventDefault();const d=digits(e.clipboardData.getData('text'));if(d)fill(n,d)};
+  b.oninput=()=>{const d=digits(b.value);b.value='';if(d)fill(n,d);else sync()};
+  b.onkeydown=e=>{if(e.key==='Backspace'&&!b.value&&n){e.preventDefault();bx[n-1].value='';bx[n-1].focus();sync()}}});
+ sync()}
+function wireBank(){const inp=$('b');if(!inp)return;
+ const banks=[...new Map(items.filter(x=>(x.k||'login')!=='login').map(x=>(x.b||(x.k==='bank'?x.n:'')).trim()).filter(Boolean).map(b=>[b.toLowerCase(),b])).values()].sort();
+ const box=document.createElement('div');box.className='row sug';inp.parentNode.after(box);
+ const show=()=>{const q=inp.value.trim().toLowerCase();box.textContent='';
+  banks.filter(b=>b.toLowerCase().startsWith(q)&&b.toLowerCase()!==q).forEach(n=>{const o=document.createElement('button');o.type='button';o.textContent=n;
+   o.onclick=()=>{inp.value=n;box.textContent=''};box.appendChild(o)})};
+ inp.oninput=inp.onfocus=show}
+
+function edit(i){
+ const defName=getDefaultName();
+ const startCat=cat==='all'?'login':cat;
+ const x=items[i]||{k:startCat,n:'',h:startCat==='login'?'':defName};
+ let k=x.k||'login';
+ const draft={...x};
+ if(i<0&&k!=='login'&&!draft.h&&defName)draft.h=defName;
+ const form=()=>{
+  if(i<0&&k!=='login'&&!draft.h&&defName)draft.h=defName;
+  app.innerHTML=`<h1>${i<0?'Add new':'Edit'}</h1>
+  ${i<0?`<label>Category<select id="k">${Object.entries(T).map(([v,t])=>`<option value="${v}" ${v===k?'selected':''}>${t[0]}</option>`).join('')}</select></label>`:''}
+  <label>Title<input id="n" value="${esc(draft.n||'')}" placeholder="${{login:'App or website name',card:'Visa / Mastercard',bank:'Savings / Current account'}[k]}"></label>
+  ${T[k][1].map(([f,l])=>f==='num'?numBoxes(l,draft.num):`<label>${l}<input id="${f}" value="${esc(draft[f]||'')}" autocomplete="off" autocapitalize="off" spellcheck="false" ${['num','mm','yy','cvv','acc'].includes(f)?'inputmode="numeric"':''}></label>`).join('')}
+  ${k==='login'?`<div class="panel" style="padding:10px 12px"><div class="gen-row"><span style="white-space:nowrap">Length: <b id="glv">16</b></span><input id="gl" type="range" min="8" max="20" value="16"><button type="button" id="g">Generate</button><button type="button" id="gp">Copy</button></div><div id="gm" style="font-size:14px;color:var(--mute)" role="status"></div></div>`:''}
+  <label>Notes<textarea id="t" rows="3">${esc(draft.t||'')}</textarea></label>
+  <p class="err" id="e" role="alert"></p><div class="row"><button class="p" id="s">Save</button><button id="c">Cancel</button>${i<0?'':'<button class="d" id="del">Delete</button>'}</div>`;
+  if(k==='card')wireBoxes();
+  if(k!=='login')wireBank();
+  const read=()=>['n','t',...T[k][1].map(f=>f[0])].forEach(f=>{if($(f))draft[f]=f==='p'?$(f).value:$(f).value.trim()});
+  const commit=async next=>{try{await save(next);list()}catch(e){$('e').textContent='Not saved: browser storage failed.'}};
+  if(i<0)$('k').onchange=()=>{read();k=$('k').value;if(k!=='login'&&!draft.h&&defName)draft.h=defName;form()};
+  if(k==='login'){
+   $('gl').oninput=()=>{$('glv').textContent=$('gl').value};
+   $('g').onclick=()=>{$('p').value=gen(Number($('gl').value));$('gm').textContent='Generated '+$('gl').value+'-character password.'};
+   $('gp').onclick=()=>{if($('p').value)copySecret($('p').value,'Password',$('gm'),$('gp'));else $('gm').textContent='Enter or generate a password first.'};
+  }
+  $('c').onclick=list;
+  $('s').onclick=()=>{read();const v={k,n:draft.n,t:draft.t};T[k][1].forEach(([f])=>v[f]=draft[f]);
+   const bad=!v.n?'Enter a title.':k==='login'&&!v.p?'Enter a password.':k==='card'&&!/^\d{12,16}$/.test(v.num.replace(/\s/g,''))?'Card number must be 12 to 16 digits.':k==='card'&&!/^(0?[1-9]|1[0-2])$/.test(v.mm)?'Month must be 1 to 12.':k==='card'&&!/^(\d\d|20\d\d)$/.test(v.yy)?'Enter the year as 2 or 4 digits.':k==='bank'&&!v.acc&&!v.iban?'Enter an account number or IBAN.':'';
+   if(bad){$('e').textContent=bad;return}
+   const next=items.slice();i<0?next.push(v):next[i]=v;commit(next)};
+  if(i>=0)confirmBtn($('del'),'Tap again to delete',()=>commit(items.filter((_,j)=>j!==i)));
+ };
+ form();
+}
+
+function backup(){const data=stored().v;
+ app.innerHTML=`<h1>Back up</h1><p>The backup is encrypted. You need your master password or recovery key to restore it.</p>
+ <div class="row"><button class="p" id="sv">Save backup file</button><button id="cp">Copy backup text</button><button id="c">Back</button></div><p id="m" role="status"></p>`;
+ $('c').onclick=list;
+ $('sv').onclick=()=>{const m=$('m');try{
+   const blob=new Blob([data],{type:'application/json'});
+   const url=URL.createObjectURL(blob);
+   const a=document.createElement('a');
+   a.href=url;a.download='passwordaty-backup-'+new Date().toISOString().slice(0,10)+'.json';
+   document.body.appendChild(a);a.click();a.remove();
+   setTimeout(()=>URL.revokeObjectURL(url),1000);
+   m.textContent='Backup downloaded.';
+  }catch(e){m.textContent='The file was not saved. Try again, or use Copy backup text.'}};
+ $('cp').onclick=async()=>{try{await navigator.clipboard.writeText(data);$('m').textContent='Backup text copied. Paste it somewhere safe.'}catch(e){$('m').textContent='Copy is blocked in this browser.'}}}
+
+function restore(){
+ app.innerHTML=`<h1>Restore</h1><p>Restoring replaces everything saved here with the backup.</p>
+ <label>Backup file<input id="file" type="file" accept=".json,application/json,text/plain"></label>
+ <label>Or paste backup text<textarea id="txt" rows="3"></textarea></label>
+ <label>Master password or recovery key of the backup<input id="bp" type="password" autocomplete="off"></label>
+ <p class="err" id="e" role="alert"></p><div class="row"><button class="p" id="ok">Restore backup</button><button id="c">Cancel</button></div>`;
+ $('c').onclick=()=>key?list():gate();
+ let armed=false;
+ $('ok').onclick=async()=>{const err=t=>$('e').textContent=t;
+  try{const f=$('file').files[0],txt=f?await f.text():$('txt').value.trim(),secret=$('bp').value;
+   if(!txt)return err('Choose a backup file or paste the backup text.');
+   const o=JSON.parse(txt);let v,rec=false;
+   try{v=await openVault(o,secret)}catch(e){if(!o.wr)throw e;v=await openVault(o,secret,true);rec=true}
+   if(stored().v&&!armed){armed=true;$('ok').textContent='Tap again to replace current data';return err('')}
+   localStorage.setItem(K,txt);use(v);rec?reset():v.m?list():setup(v.list2,secret)}
+  catch(e){err('Could not restore. Check the password or key and the backup.')}}}
+
+['pointerdown','keydown'].forEach(n=>addEventListener(n,()=>{const ms=getAutoLockMs();if(key&&ms>0&&Date.now()-last>ms)lock();last=Date.now()},true));
+setInterval(()=>{const ms=getAutoLockMs();if(key&&ms>0&&Date.now()-last>ms)lock()},5000);
+gate();
+</script>
+</body>
+</html>

@@ -1,0 +1,9 @@
+{
+  "name": "Passwordaty",
+  "short_name": "Passwordaty",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#0f1c21",
+  "theme_color": "#0b6e6e",
+  "icons": []
+}
