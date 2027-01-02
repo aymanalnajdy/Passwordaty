@@ -1,13 +1,15 @@
 package com.aymanalnajdy.passwordaty
 
 import android.content.Context
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
 enum class ItemCategory(val code: String, val label: String) {
     LOGIN("login", "Account"),
     CARD("card", "Credit card"),
-    BANK("bank", "Bank account");
+    BANK("bank", "Bank account"),
+    NOTE("note", "Note");
 
     companion object {
         fun fromCode(code: String?): ItemCategory =
@@ -28,7 +30,8 @@ data class VaultItem(
     val cvv: String = "",
     val acc: String = "",
     val iban: String = "",
-    val t: String = ""
+    val t: String = "",
+    val c: String = ""
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("k", k.code)
@@ -38,6 +41,7 @@ data class VaultItem(
             ItemCategory.LOGIN -> {
                 put("u", u)
                 put("p", p)
+                if (c.isNotBlank()) put("c", c.trim())
             }
             ItemCategory.CARD -> {
                 put("b", b)
@@ -52,6 +56,9 @@ data class VaultItem(
                 put("h", h)
                 put("acc", acc)
                 put("iban", iban)
+            }
+            ItemCategory.NOTE -> {
+                // Title is stored in "n" and note body in "t".
             }
         }
     }
@@ -70,7 +77,8 @@ data class VaultItem(
             cvv = o.optString("cvv", ""),
             acc = o.optString("acc", ""),
             iban = o.optString("iban", ""),
-            t = o.optString("t", "")
+            t = o.optString("t", ""),
+            c = o.optString("c", "").trim()
         )
     }
 }
@@ -79,7 +87,8 @@ fun normalizeDigits(s: String): String =
     buildString {
         for (ch in s) {
             when (ch) {
-                in '٠'..'٩' -> append('0' + (ch - '٠'))
+                in '٠'..'٩' -> append(('0'.code + (ch.code - '٠'.code)).toChar())
+                in '۰'..'۹' -> append(('0'.code + (ch.code - '۰'.code)).toChar())
                 in '0'..'9' -> append(ch)
             }
         }
@@ -131,6 +140,65 @@ class VaultStore(context: Context) {
         get() = prefs.getString("default_holder_name", "") ?: ""
         set(value) = prefs.edit().putString("default_holder_name", value.trim()).apply()
 
+    var accountCategories: List<String>
+        get() {
+            if (!prefs.contains(KEY_ACCOUNT_CATEGORIES)) return DEFAULT_ACCOUNT_CATEGORIES
+            val raw = prefs.getString(KEY_ACCOUNT_CATEGORIES, null) ?: return DEFAULT_ACCOUNT_CATEGORIES
+            return runCatching {
+                val arr = JSONArray(raw)
+                val seen = mutableSetOf<String>()
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        val name = arr.optString(i, "").trim()
+                        if (name.isNotEmpty() && seen.add(name.lowercase())) {
+                            add(name)
+                        }
+                    }
+                }
+            }.getOrDefault(DEFAULT_ACCOUNT_CATEGORIES)
+        }
+        set(value) {
+            val seen = mutableSetOf<String>()
+            val arr = JSONArray()
+            for (item in value) {
+                val clean = item.trim()
+                if (clean.isNotEmpty() && seen.add(clean.lowercase())) {
+                    arr.put(clean)
+                }
+            }
+            prefs.edit().putString(KEY_ACCOUNT_CATEGORIES, arr.toString()).apply()
+        }
+
+    fun addAccountCategory(rawName: String): String? {
+        val clean = rawName.trim()
+        if (clean.isEmpty()) return null
+        val current = accountCategories
+        if (current.any { it.equals(clean, ignoreCase = true) }) return null
+        accountCategories = current + clean
+        return clean
+    }
+
+    fun removeAccountCategory(name: String) {
+        val target = name.trim()
+        accountCategories = accountCategories.filterNot { it.equals(target, ignoreCase = true) }
+    }
+
+    fun mergeAccountCategories(names: Iterable<String>) {
+        val current = accountCategories.toMutableList()
+        val seen = current.map { it.lowercase() }.toMutableSet()
+        var changed = false
+        for (raw in names) {
+            val clean = raw.trim()
+            if (clean.isNotEmpty() && seen.add(clean.lowercase())) {
+                current.add(clean)
+                changed = true
+            }
+        }
+        if (changed) {
+            accountCategories = current
+        }
+    }
+
     var biometricEnabled: Boolean
         get() = prefs.getBoolean("bio_enabled", false) && bioFile.exists()
         set(value) = prefs.edit().putBoolean("bio_enabled", value).apply()
@@ -150,5 +218,10 @@ class VaultStore(context: Context) {
         bioFile.delete()
         CryptoEngine.deleteBiometricKey()
         biometricEnabled = false
+    }
+
+    companion object {
+        private const val KEY_ACCOUNT_CATEGORIES = "account_categories"
+        val DEFAULT_ACCOUNT_CATEGORIES = listOf("Social", "Shopping", "Work", "Finance")
     }
 }
