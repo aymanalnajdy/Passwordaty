@@ -18,6 +18,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -26,11 +27,16 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
@@ -41,6 +47,8 @@ import kotlinx.coroutines.withContext
 import java.time.LocalDate
 
 enum class Screen { GATE, SETUP, FORGOT, RESET_PW, LIST, EDIT, SETTINGS, CHANGE_PW, BACKUP, RESTORE }
+
+private const val SUB_UNCATEGORIZED = "__uncategorized__"
 
 class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -65,7 +73,9 @@ fun PasswordatyApp(activity: FragmentActivity) {
     var rawKey by remember { mutableStateOf<ByteArray?>(null) }
     var meta by remember { mutableStateOf<VaultMeta?>(null) }
     var items by remember { mutableStateOf<List<VaultItem>>(emptyList()) }
+    var accountCategories by remember { mutableStateOf(store.accountCategories) }
     var selectedCat by remember { mutableStateOf<ItemCategory?>(null) } // null = All
+    var selectedSubFilter by remember { mutableStateOf<String?>(null) } // category or bank name
     var editIndex by remember { mutableStateOf(-1) }
     var lastActivity by remember { mutableStateOf(System.currentTimeMillis()) }
     var statusMsg by remember { mutableStateOf("") }
@@ -74,10 +84,19 @@ fun PasswordatyApp(activity: FragmentActivity) {
 
     fun touch() { lastActivity = System.currentTimeMillis() }
 
+    fun mergeCategoriesFromItems(loaded: List<VaultItem>) {
+        val found = loaded.filter { it.k == ItemCategory.LOGIN && it.c.isNotBlank() }.map { it.c }
+        if (found.isNotEmpty()) {
+            store.mergeAccountCategories(found)
+            accountCategories = store.accountCategories
+        }
+    }
+
     fun lock() {
         rawKey = null
         meta = null
         items = emptyList()
+        selectedSubFilter = null
         showThemes = false
         screen = if (store.hasVault()) Screen.GATE else Screen.SETUP
     }
@@ -206,6 +225,7 @@ fun PasswordatyApp(activity: FragmentActivity) {
                                                     rawKey = res.rawKey
                                                     meta = res.meta
                                                     items = res.items
+                                                    mergeCategoriesFromItems(res.items)
                                                     touch()
                                                     screen = Screen.LIST
                                                 } else {
@@ -230,6 +250,7 @@ fun PasswordatyApp(activity: FragmentActivity) {
                                             rawKey = res.rawKey
                                             meta = res.meta
                                             items = res.items
+                                            mergeCategoriesFromItems(res.items)
                                             touch()
                                             screen = Screen.LIST
                                         } else {
@@ -257,6 +278,7 @@ fun PasswordatyApp(activity: FragmentActivity) {
                                             rawKey = res.rawKey
                                             meta = res.meta
                                             items = res.items
+                                            mergeCategoriesFromItems(res.items)
                                             touch()
                                             screen = Screen.RESET_PW
                                         } else {
@@ -289,7 +311,9 @@ fun PasswordatyApp(activity: FragmentActivity) {
                                 palette = palette,
                                 isWide = isWide,
                                 items = items,
+                                accountCategories = accountCategories,
                                 selectedCat = selectedCat,
+                                selectedSubFilter = selectedSubFilter,
                                 statusMsg = statusMsg,
                                 showThemes = showThemes,
                                 currentTheme = themeName,
@@ -300,7 +324,12 @@ fun PasswordatyApp(activity: FragmentActivity) {
                                     showThemes = false
                                     touch()
                                 },
-                                onSelectCat = { selectedCat = it; touch() },
+                                onSelectCat = {
+                                    selectedCat = it
+                                    selectedSubFilter = null
+                                    touch()
+                                },
+                                onSelectSubFilter = { selectedSubFilter = it; touch() },
                                 onSettings = { statusMsg = ""; screen = Screen.SETTINGS; touch() },
                                 onLock = { lock() },
                                 onAdd = { editIndex = -1; statusMsg = ""; screen = Screen.EDIT; touch() },
@@ -314,8 +343,9 @@ fun PasswordatyApp(activity: FragmentActivity) {
                                 existing = if (editIndex in items.indices) items[editIndex] else null,
                                 initialCategory = selectedCat ?: ItemCategory.LOGIN,
                                 defaultHolderName = store.defaultHolderName,
+                                accountCategories = accountCategories,
                                 existingBanks = items
-                                    .filter { it.k != ItemCategory.LOGIN }
+                                    .filter { it.k == ItemCategory.CARD || it.k == ItemCategory.BANK }
                                     .mapNotNull { (it.b.ifBlank { if (it.k == ItemCategory.BANK) it.n else "" }).trim().ifBlank { null } }
                                     .distinctBy { it.lowercase() }
                                     .sorted(),
@@ -324,6 +354,10 @@ fun PasswordatyApp(activity: FragmentActivity) {
                                 onSave = { item ->
                                     val next = items.toMutableList()
                                     if (editIndex in items.indices) next[editIndex] = item else next.add(item)
+                                    if (item.k == ItemCategory.LOGIN && item.c.isNotBlank()) {
+                                        store.mergeAccountCategories(listOf(item.c))
+                                        accountCategories = store.accountCategories
+                                    }
                                     persist(next) { screen = Screen.LIST }
                                 },
                                 onDelete = if (editIndex in items.indices) {
@@ -334,31 +368,77 @@ fun PasswordatyApp(activity: FragmentActivity) {
                                 } else null
                             )
 
-                            Screen.SETTINGS -> SettingsScreen(
-                                store = store,
-                                notice = statusMsg,
-                                canUseBio = canUseBiometric(),
-                                bioEnabled = bioEnabled,
-                                onBack = { statusMsg = ""; touch(); screen = Screen.LIST },
-                                onToggleBio = { enable ->
-                                    if (enable) {
-                                        val k = rawKey ?: return@SettingsScreen
-                                        promptBiometric(
-                                            onSuccess = {
-                                                store.saveBiometricKey(k)
-                                                bioEnabled = true
-                                                statusMsg = "Biometric unlock enabled."
-                                            },
-                                            onError = { statusMsg = it }
-                                        )
-                                    } else {
-                                        store.clearBiometricKey()
-                                        bioEnabled = false
-                                        statusMsg = "Biometric unlock disabled."
-                                    }
-                                },
-                                onChangePassword = { statusMsg = ""; touch(); screen = Screen.CHANGE_PW }
-                            )
+                            Screen.SETTINGS -> {
+                                val categoryCounts = remember(items) {
+                                    items
+                                        .filter { it.k == ItemCategory.LOGIN && it.c.isNotBlank() }
+                                        .groupingBy { it.c.trim().lowercase() }
+                                        .eachCount()
+                                }
+                                SettingsScreen(
+                                    store = store,
+                                    notice = statusMsg,
+                                    canUseBio = canUseBiometric(),
+                                    bioEnabled = bioEnabled,
+                                    accountCategories = accountCategories,
+                                    categoryCounts = categoryCounts,
+                                    onAddCategory = { raw ->
+                                        val added = store.addAccountCategory(raw)
+                                        if (added != null) {
+                                            accountCategories = store.accountCategories
+                                            statusMsg = "Category \"$added\" added."
+                                            touch()
+                                            true
+                                        } else {
+                                            false
+                                        }
+                                    },
+                                    onRemoveCategory = { catName ->
+                                        store.removeAccountCategory(catName)
+                                        accountCategories = store.accountCategories
+                                        if (selectedSubFilter.equals(catName, ignoreCase = true)) {
+                                            selectedSubFilter = null
+                                        }
+                                        val affected = items.count {
+                                            it.k == ItemCategory.LOGIN && it.c.equals(catName, ignoreCase = true)
+                                        }
+                                        if (affected > 0) {
+                                            val updated = items.map {
+                                                if (it.k == ItemCategory.LOGIN && it.c.equals(catName, ignoreCase = true)) {
+                                                    it.copy(c = "")
+                                                } else {
+                                                    it
+                                                }
+                                            }
+                                            persist(updated) {
+                                                statusMsg = "Removed \"$catName\" ($affected account${if (affected == 1) "" else "s"} moved to Uncategorized)."
+                                            }
+                                        } else {
+                                            touch()
+                                            statusMsg = "Removed \"$catName\"."
+                                        }
+                                    },
+                                    onBack = { statusMsg = ""; touch(); screen = Screen.LIST },
+                                    onToggleBio = { enable ->
+                                        if (enable) {
+                                            val k = rawKey ?: return@SettingsScreen
+                                            promptBiometric(
+                                                onSuccess = {
+                                                    store.saveBiometricKey(k)
+                                                    bioEnabled = true
+                                                    statusMsg = "Biometric unlock enabled."
+                                                },
+                                                onError = { statusMsg = it }
+                                            )
+                                        } else {
+                                            store.clearBiometricKey()
+                                            bioEnabled = false
+                                            statusMsg = "Biometric unlock disabled."
+                                        }
+                                    },
+                                    onChangePassword = { statusMsg = ""; touch(); screen = Screen.CHANGE_PW }
+                                )
+                            }
 
                             Screen.CHANGE_PW -> ChangePasswordScreen(
                                 title = "Change master password",
@@ -402,6 +482,8 @@ fun PasswordatyApp(activity: FragmentActivity) {
                                             rawKey = res.first.rawKey
                                             meta = res.first.meta
                                             items = res.first.items
+                                            mergeCategoriesFromItems(res.first.items)
+                                            selectedSubFilter = null
                                             touch()
                                             screen = if (res.second) Screen.RESET_PW else Screen.LIST
                                         } else {
@@ -628,13 +710,16 @@ private fun ListScreen(
     palette: VaultPalette,
     isWide: Boolean,
     items: List<VaultItem>,
+    accountCategories: List<String>,
     selectedCat: ItemCategory?,
+    selectedSubFilter: String?,
     statusMsg: String,
     showThemes: Boolean,
     currentTheme: String,
     onToggleThemes: () -> Unit,
     onSelectTheme: (String) -> Unit,
     onSelectCat: (ItemCategory?) -> Unit,
+    onSelectSubFilter: (String?) -> Unit,
     onSettings: () -> Unit,
     onLock: () -> Unit,
     onAdd: () -> Unit,
@@ -646,18 +731,82 @@ private fun ListScreen(
     var query by remember { mutableStateOf("") }
     val q = query.trim().lowercase()
 
+    val scrollState = rememberScrollState()
+    val scope = rememberCoroutineScope()
+    var headerHeightPx by remember { mutableIntStateOf(0) }
+    val showSlimBar by remember {
+        derivedStateOf { headerHeightPx > 0 && scrollState.value >= headerHeightPx }
+    }
+
+    val accountSubFilters = remember(items, accountCategories) {
+        val extras = items
+            .filter { it.k == ItemCategory.LOGIN && it.c.isNotBlank() }
+            .map { it.c.trim() }
+            .filter { ext -> accountCategories.none { it.equals(ext, ignoreCase = true) } }
+            .distinctBy { it.lowercase() }
+            .sortedBy { it.lowercase() }
+        accountCategories + extras
+    }
+    val hasUncategorizedLogin = remember(items) {
+        items.any { it.k == ItemCategory.LOGIN && it.c.isBlank() }
+    }
+    val bankSubFilters = remember(items, selectedCat) {
+        if (selectedCat == ItemCategory.CARD || selectedCat == ItemCategory.BANK) {
+            items
+                .filter { it.k == selectedCat }
+                .map { it.b.trim().ifBlank { "No bank name" } }
+                .distinctBy { it.lowercase() }
+                .sortedBy { it.lowercase() }
+        } else {
+            emptyList()
+        }
+    }
+
+    val effectiveSubFilter = when {
+        selectedSubFilter == null -> null
+        selectedCat == ItemCategory.LOGIN -> {
+            if (selectedSubFilter == SUB_UNCATEGORIZED) {
+                if (hasUncategorizedLogin) SUB_UNCATEGORIZED else null
+            } else {
+                accountSubFilters.firstOrNull { it.equals(selectedSubFilter, ignoreCase = true) }
+            }
+        }
+        selectedCat == ItemCategory.CARD || selectedCat == ItemCategory.BANK -> {
+            bankSubFilters.firstOrNull { it.equals(selectedSubFilter, ignoreCase = true) }
+        }
+        else -> null
+    }
+
     val indexed = items.mapIndexed { idx, item -> idx to item }.filter { (_, x) ->
         if (selectedCat != null && x.k != selectedCat) return@filter false
+        if (effectiveSubFilter != null) {
+            when (selectedCat) {
+                ItemCategory.LOGIN -> {
+                    val ok = if (effectiveSubFilter == SUB_UNCATEGORIZED) {
+                        x.c.isBlank()
+                    } else {
+                        x.c.equals(effectiveSubFilter, ignoreCase = true)
+                    }
+                    if (!ok) return@filter false
+                }
+                ItemCategory.CARD, ItemCategory.BANK -> {
+                    val bankLabel = x.b.trim().ifBlank { "No bank name" }
+                    if (!bankLabel.equals(effectiveSubFilter, ignoreCase = true)) return@filter false
+                }
+                else -> {}
+            }
+        }
         if (q.isEmpty()) return@filter true
         val haystack = buildString {
             append(x.n).append(' ').append(x.u).append(' ').append(x.h).append(' ').append(x.t)
-            if (x.k != ItemCategory.LOGIN) append(' ').append(x.b)
+            if (x.k == ItemCategory.CARD || x.k == ItemCategory.BANK) append(' ').append(x.b)
+            if (x.k == ItemCategory.LOGIN && x.c.isNotBlank()) append(' ').append(x.c)
         }.lowercase()
         haystack.contains(q)
     }
 
     val bankGroups = indexed
-        .filter { it.second.k != ItemCategory.LOGIN }
+        .filter { it.second.k == ItemCategory.CARD || it.second.k == ItemCategory.BANK }
         .groupBy { it.second.b.trim().ifBlank { "No bank name" } }
         .entries
         .sortedBy { it.key.lowercase() }
@@ -666,63 +815,122 @@ private fun ListScreen(
         .filter { it.second.k == ItemCategory.LOGIN }
         .sortedBy { it.second.n.lowercase() }
 
-    Column(modifier = Modifier.fillMaxSize()) {
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-            Text("Passwordaty", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-            IconButton(onClick = onToggleThemes) { Icon(Icons.Default.Palette, contentDescription = "Themes") }
-            IconButton(onClick = onSettings) { Icon(Icons.Default.Settings, contentDescription = "Settings") }
-            IconButton(onClick = onLock) { Icon(Icons.Default.Lock, contentDescription = "Lock") }
-        }
+    val noteItems = indexed
+        .filter { it.second.k == ItemCategory.NOTE }
+        .sortedBy { it.second.n.lowercase() }
 
-        if (showThemes) {
-            Row(
+    Box(modifier = Modifier.fillMaxSize()) {
+        Column(modifier = Modifier.fillMaxSize().verticalScroll(scrollState)) {
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(bottom = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    .onGloballyPositioned { headerHeightPx = it.size.height }
             ) {
-                ThemeNames.forEach { t ->
-                    FilterChip(
-                        selected = t == currentTheme,
-                        onClick = { onSelectTheme(t) },
-                        label = { Text(t) }
-                    )
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Text("Passwordaty", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                    IconButton(onClick = onToggleThemes) { Icon(Icons.Default.Palette, contentDescription = "Themes") }
+                    IconButton(onClick = onSettings) { Icon(Icons.Default.Settings, contentDescription = "Settings") }
+                    IconButton(onClick = onLock) { Icon(Icons.Default.Lock, contentDescription = "Lock") }
+                }
+
+                if (showThemes) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(bottom = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        ThemeNames.forEach { t ->
+                            FilterChip(
+                                selected = t == currentTheme,
+                                onClick = { onSelectTheme(t) },
+                                label = { Text(t) }
+                            )
+                        }
+                    }
+                }
+
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    placeholder = { Text("Search title, username, holder, bank, category, or notes") },
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                    trailingIcon = if (query.isNotEmpty()) {
+                        {
+                            IconButton(onClick = { query = "" }) {
+                                Icon(Icons.Default.Close, contentDescription = "Clear search")
+                            }
+                        }
+                    } else null,
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(8.dp))
+
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                    FilterChip(selected = selectedCat == null, onClick = { onSelectCat(null) }, label = { Text("All") })
+                    ItemCategory.entries.forEach { cat ->
+                        FilterChip(selected = selectedCat == cat, onClick = { onSelectCat(cat) }, label = { Text(cat.label) })
+                    }
+                }
+
+                if (selectedCat == ItemCategory.LOGIN && (accountSubFilters.isNotEmpty() || hasUncategorizedLogin)) {
+                    Spacer(Modifier.height(4.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                        FilterChip(
+                            selected = effectiveSubFilter == null,
+                            onClick = { onSelectSubFilter(null) },
+                            label = { Text("All accounts") }
+                        )
+                        accountSubFilters.forEach { catName ->
+                            FilterChip(
+                                selected = effectiveSubFilter.equals(catName, ignoreCase = true),
+                                onClick = { onSelectSubFilter(catName) },
+                                label = { Text(catName) }
+                            )
+                        }
+                        if (hasUncategorizedLogin) {
+                            FilterChip(
+                                selected = effectiveSubFilter == SUB_UNCATEGORIZED,
+                                onClick = { onSelectSubFilter(SUB_UNCATEGORIZED) },
+                                label = { Text("Uncategorized") }
+                            )
+                        }
+                    }
+                } else if ((selectedCat == ItemCategory.CARD || selectedCat == ItemCategory.BANK) && bankSubFilters.isNotEmpty()) {
+                    Spacer(Modifier.height(4.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                        FilterChip(
+                            selected = effectiveSubFilter == null,
+                            onClick = { onSelectSubFilter(null) },
+                            label = { Text("All banks") }
+                        )
+                        bankSubFilters.forEach { bankName ->
+                            FilterChip(
+                                selected = effectiveSubFilter.equals(bankName, ignoreCase = true),
+                                onClick = { onSelectSubFilter(bankName) },
+                                label = { Text(bankName) }
+                            )
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(8.dp))
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = onAdd) { Icon(Icons.Default.Add, null); Spacer(Modifier.width(4.dp)); Text("Add new") }
+                    OutlinedButton(onClick = onBackup) { Text("Back up") }
+                    OutlinedButton(onClick = onRestore) { Text("Restore") }
+                }
+
+                if (statusMsg.isNotEmpty()) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(statusMsg, color = palette.acc, fontWeight = FontWeight.Bold)
                 }
             }
-        }
 
-        OutlinedTextField(
-            value = query,
-            onValueChange = { query = it },
-            placeholder = { Text("Search title, username, holder, bank, or notes") },
-            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth()
-        )
-        Spacer(Modifier.height(8.dp))
-
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
-            FilterChip(selected = selectedCat == null, onClick = { onSelectCat(null) }, label = { Text("All") })
-            ItemCategory.entries.forEach { cat ->
-                FilterChip(selected = selectedCat == cat, onClick = { onSelectCat(cat) }, label = { Text(cat.label) })
-            }
-        }
-        Spacer(Modifier.height(8.dp))
-
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = onAdd) { Icon(Icons.Default.Add, null); Spacer(Modifier.width(4.dp)); Text("Add new") }
-            OutlinedButton(onClick = onBackup) { Text("Back up") }
-            OutlinedButton(onClick = onRestore) { Text("Restore") }
-        }
-
-        if (statusMsg.isNotEmpty()) {
-            Spacer(Modifier.height(6.dp))
-            Text(statusMsg, color = palette.acc, fontWeight = FontWeight.Bold)
-        }
-
-        Spacer(Modifier.height(8.dp))
-        Column(modifier = Modifier.verticalScroll(rememberScrollState()).weight(1f)) {
+            Spacer(Modifier.height(8.dp))
             if (indexed.isEmpty()) {
                 Text(
                     if (items.isEmpty()) "Nothing saved yet. Tap Add new." else "Nothing matches.",
@@ -744,8 +952,105 @@ private fun ListScreen(
                         VaultItemCard(palette = palette, item = item, onEdit = { onEdit(idx) }, onCopy = onCopy)
                     }
                 }
+                if (noteItems.isNotEmpty()) {
+                    if (selectedCat == null) {
+                        Text("Notes", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, modifier = Modifier.padding(vertical = 8.dp))
+                    }
+                    AdaptiveGrid(isWide = isWide, items = noteItems) { (idx, item) ->
+                        VaultItemCard(palette = palette, item = item, onEdit = { onEdit(idx) }, onCopy = onCopy)
+                    }
+                }
             }
             Spacer(Modifier.height(24.dp))
+        }
+
+        if (showSlimBar) {
+            val activeLabel = buildString {
+                append(selectedCat?.label ?: "All")
+                if (effectiveSubFilter != null) {
+                    append(" · ")
+                    append(if (effectiveSubFilter == SUB_UNCATEGORIZED) "Uncategorized" else effectiveSubFilter)
+                }
+                append(" (").append(indexed.size).append(")")
+            }
+            Surface(
+                color = palette.bg,
+                shadowElevation = 2.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.TopCenter)
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(40.dp)
+                            .padding(horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "Passwordaty",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            activeLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(
+                            onClick = { scope.launch { scrollState.animateScrollTo(0) } },
+                            modifier = Modifier.size(34.dp)
+                        ) {
+                            Icon(Icons.Default.ArrowUpward, contentDescription = "Back to top", modifier = Modifier.size(18.dp))
+                        }
+                        IconButton(
+                            onClick = onAdd,
+                            modifier = Modifier.size(34.dp)
+                        ) {
+                            Icon(Icons.Default.Add, contentDescription = "Add new", modifier = Modifier.size(18.dp))
+                        }
+                        IconButton(
+                            onClick = {
+                                if (!showThemes) onToggleThemes()
+                                scope.launch { scrollState.animateScrollTo(0) }
+                            },
+                            modifier = Modifier.size(34.dp)
+                        ) {
+                            Icon(Icons.Default.Palette, contentDescription = "Themes", modifier = Modifier.size(18.dp))
+                        }
+                        IconButton(
+                            onClick = onSettings,
+                            modifier = Modifier.size(34.dp)
+                        ) {
+                            Icon(Icons.Default.Settings, contentDescription = "Settings", modifier = Modifier.size(18.dp))
+                        }
+                        IconButton(
+                            onClick = onLock,
+                            modifier = Modifier.size(34.dp)
+                        ) {
+                            Icon(Icons.Default.Lock, contentDescription = "Lock", modifier = Modifier.size(18.dp))
+                        }
+                    }
+                    if (statusMsg.isNotEmpty()) {
+                        Text(
+                            statusMsg,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.acc,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                        )
+                    }
+                    HorizontalDivider(thickness = 1.dp, color = palette.line)
+                }
+            }
         }
     }
 }
@@ -783,9 +1088,17 @@ private fun VaultItemCard(
         Column(modifier = Modifier.padding(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                 Text(item.n, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                if (item.k == ItemCategory.NOTE && item.t.isNotBlank()) {
+                    TextButton(onClick = { onCopy(item.t, "Note") }) { Text("Copy") }
+                }
                 TextButton(onClick = onEdit) { Text("Edit") }
             }
-            Text(item.k.label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            val subLabel = if (item.k == ItemCategory.LOGIN && item.c.isNotBlank()) {
+                "${item.k.label} · ${item.c}"
+            } else {
+                item.k.label
+            }
+            Text(subLabel, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.height(6.dp))
 
             when (item.k) {
@@ -794,9 +1107,10 @@ private fun VaultItemCard(
                     if (item.p.isNotBlank()) FieldRow("Password", item.p, true, onCopy)
                 }
                 ItemCategory.CARD -> {
+                    val cleanNum = normalizeDigits(item.num)
                     if (item.b.isNotBlank()) FieldRow("Bank name", item.b, false, onCopy)
                     if (item.h.isNotBlank()) FieldRow("Name on card", item.h, false, onCopy)
-                    if (item.num.isNotBlank()) FieldRow("Card number", item.num.chunked(4).joinToString(" "), true) { _, lbl -> onCopy(normalizeDigits(item.num), lbl) }
+                    if (cleanNum.isNotBlank()) FieldRow("Card number", cleanNum.chunked(4).joinToString(" "), true) { _, lbl -> onCopy(cleanNum, lbl) }
                     if (item.mm.isNotBlank()) FieldRow("Expiry month (MM)", item.mm, false, onCopy)
                     if (item.yy.isNotBlank()) FieldRow("Expiry year (YY)", item.yy, false, onCopy)
                     if (item.cvv.isNotBlank()) FieldRow("CVV", item.cvv, true, onCopy)
@@ -807,8 +1121,13 @@ private fun VaultItemCard(
                     if (item.acc.isNotBlank()) FieldRow("Account number", item.acc, true, onCopy)
                     if (item.iban.isNotBlank()) FieldRow("IBAN", item.iban, true, onCopy)
                 }
+                ItemCategory.NOTE -> {
+                    if (item.t.isNotBlank()) {
+                        Text(item.t, style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
             }
-            if (item.t.isNotBlank()) {
+            if (item.k != ItemCategory.NOTE && item.t.isNotBlank()) {
                 Spacer(Modifier.height(4.dp))
                 Text(item.t, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
@@ -836,6 +1155,7 @@ private fun EditScreen(
     existing: VaultItem?,
     initialCategory: ItemCategory,
     defaultHolderName: String,
+    accountCategories: List<String>,
     existingBanks: List<String>,
     onCopy: (String, String, (String) -> Unit) -> Unit,
     onCancel: () -> Unit,
@@ -843,15 +1163,22 @@ private fun EditScreen(
     onDelete: (() -> Unit)?
 ) {
     var cat by remember { mutableStateOf(existing?.k ?: initialCategory) }
+    val initialIsFinancial = (existing?.k ?: initialCategory).let { it == ItemCategory.CARD || it == ItemCategory.BANK }
     var title by remember { mutableStateOf(existing?.n ?: "") }
+    var accountCat by remember { mutableStateOf(existing?.c ?: "") }
     var user by remember { mutableStateOf(existing?.u ?: "") }
     var pass by remember { mutableStateOf(existing?.p ?: "") }
     var bank by remember { mutableStateOf(existing?.b ?: "") }
-    var holder by remember { mutableStateOf(existing?.h?.ifBlank { if (cat != ItemCategory.LOGIN) defaultHolderName else "" } ?: if (cat != ItemCategory.LOGIN) defaultHolderName else "") }
+    var holder by remember {
+        mutableStateOf(
+            existing?.h?.ifBlank { if (initialIsFinancial) defaultHolderName else "" }
+                ?: if (initialIsFinancial) defaultHolderName else ""
+        )
+    }
     var num by remember { mutableStateOf(normalizeDigits(existing?.num ?: "")) }
-    var mm by remember { mutableStateOf(existing?.mm ?: "") }
-    var yy by remember { mutableStateOf(existing?.yy ?: "") }
-    var cvv by remember { mutableStateOf(existing?.cvv ?: "") }
+    var mm by remember { mutableStateOf(normalizeDigits(existing?.mm ?: "")) }
+    var yy by remember { mutableStateOf(normalizeDigits(existing?.yy ?: "")) }
+    var cvv by remember { mutableStateOf(normalizeDigits(existing?.cvv ?: "")) }
     var acc by remember { mutableStateOf(existing?.acc ?: "") }
     var iban by remember { mutableStateOf(existing?.iban ?: "") }
     var notes by remember { mutableStateOf(existing?.t ?: "") }
@@ -860,18 +1187,37 @@ private fun EditScreen(
     var err by remember { mutableStateOf("") }
     var armedDel by remember { mutableStateOf(false) }
 
+    val mmFocus = remember { FocusRequester() }
+    val yyFocus = remember { FocusRequester() }
+    val cvvFocus = remember { FocusRequester() }
+    val notesFocus = remember { FocusRequester() }
+
+    val selectableCategories = remember(accountCategories, existing?.c) {
+        val list = accountCategories.toMutableList()
+        val cur = existing?.c?.trim() ?: ""
+        if (cur.isNotEmpty() && list.none { it.equals(cur, ignoreCase = true) }) {
+            list.add(cur)
+        }
+        list
+    }
+
     Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
         Text(if (existing == null) "Add new" else "Edit", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(10.dp))
 
         if (existing == null) {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.horizontalScroll(rememberScrollState())
+            ) {
                 ItemCategory.entries.forEach { c ->
                     FilterChip(
                         selected = cat == c,
                         onClick = {
                             cat = c
-                            if (c != ItemCategory.LOGIN && holder.isBlank()) holder = defaultHolderName
+                            if ((c == ItemCategory.CARD || c == ItemCategory.BANK) && holder.isBlank()) {
+                                holder = defaultHolderName
+                            }
                         },
                         label = { Text(c.label) }
                     )
@@ -884,12 +1230,35 @@ private fun EditScreen(
             ItemCategory.LOGIN -> "App or website name"
             ItemCategory.CARD -> "Visa / Mastercard"
             ItemCategory.BANK -> "Savings / Current account"
+            ItemCategory.NOTE -> "Note title"
         }
         OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Title") }, placeholder = { Text(titlePlaceholder) }, singleLine = true, modifier = Modifier.fillMaxWidth())
         Spacer(Modifier.height(8.dp))
 
         when (cat) {
             ItemCategory.LOGIN -> {
+                if (selectableCategories.isNotEmpty()) {
+                    Text("Category (optional)", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.height(4.dp))
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.horizontalScroll(rememberScrollState())
+                    ) {
+                        FilterChip(
+                            selected = accountCat.isBlank(),
+                            onClick = { accountCat = "" },
+                            label = { Text("None") }
+                        )
+                        selectableCategories.forEach { option ->
+                            FilterChip(
+                                selected = accountCat.equals(option, ignoreCase = true),
+                                onClick = { accountCat = option },
+                                label = { Text(option) }
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                }
                 OutlinedTextField(value = user, onValueChange = { user = it }, label = { Text("Username") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 Spacer(Modifier.height(8.dp))
                 OutlinedTextField(value = pass, onValueChange = { pass = it }, label = { Text("Password") }, singleLine = true, modifier = Modifier.fillMaxWidth())
@@ -920,17 +1289,63 @@ private fun EditScreen(
                 Spacer(Modifier.height(8.dp))
                 OutlinedTextField(
                     value = num,
-                    onValueChange = { num = normalizeDigits(it).take(16) },
+                    onValueChange = {
+                        val cleaned = normalizeDigits(it).take(16)
+                        val grewToFull = num.length < 16 && cleaned.length == 16
+                        num = cleaned
+                        if (grewToFull) runCatching { mmFocus.requestFocus() }
+                    },
                     label = { Text("Card number (${num.length} / 16)") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next),
+                    keyboardActions = KeyboardActions(onNext = { runCatching { mmFocus.requestFocus() } }),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
                 Spacer(Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = mm, onValueChange = { mm = normalizeDigits(it).take(2) }, label = { Text("MM") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.weight(1f))
-                    OutlinedTextField(value = yy, onValueChange = { yy = normalizeDigits(it).take(4) }, label = { Text("YY") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.weight(1f))
-                    OutlinedTextField(value = cvv, onValueChange = { cvv = normalizeDigits(it).take(4) }, label = { Text("CVV") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.weight(1f))
+                    OutlinedTextField(
+                        value = mm,
+                        onValueChange = {
+                            val cleaned = normalizeDigits(it).take(2)
+                            val grewToFull = mm.length < 2 && cleaned.length == 2
+                            mm = cleaned
+                            if (grewToFull) runCatching { yyFocus.requestFocus() }
+                        },
+                        label = { Text("MM") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next),
+                        keyboardActions = KeyboardActions(onNext = { runCatching { yyFocus.requestFocus() } }),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f).focusRequester(mmFocus)
+                    )
+                    OutlinedTextField(
+                        value = yy,
+                        onValueChange = {
+                            val cleaned = normalizeDigits(it).take(4)
+                            val twoDone = yy.length < 2 && cleaned.length == 2 && cleaned != "20" && cleaned != "19"
+                            val fourDone = yy.length < 4 && cleaned.length == 4
+                            yy = cleaned
+                            if (twoDone || fourDone) runCatching { cvvFocus.requestFocus() }
+                        },
+                        label = { Text("YY") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next),
+                        keyboardActions = KeyboardActions(onNext = { runCatching { cvvFocus.requestFocus() } }),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f).focusRequester(yyFocus)
+                    )
+                    OutlinedTextField(
+                        value = cvv,
+                        onValueChange = {
+                            val cleaned = normalizeDigits(it).take(4)
+                            val grewToFull = cvv.length < 4 && cleaned.length == 4
+                            cvv = cleaned
+                            if (grewToFull) runCatching { notesFocus.requestFocus() }
+                        },
+                        label = { Text("CVV") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next),
+                        keyboardActions = KeyboardActions(onNext = { runCatching { notesFocus.requestFocus() } }),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f).focusRequester(cvvFocus)
+                    )
                 }
             }
             ItemCategory.BANK -> {
@@ -942,10 +1357,19 @@ private fun EditScreen(
                 Spacer(Modifier.height(8.dp))
                 OutlinedTextField(value = iban, onValueChange = { iban = it }, label = { Text("IBAN") }, singleLine = true, modifier = Modifier.fillMaxWidth())
             }
+            ItemCategory.NOTE -> {
+                // Note body uses the text field below with extra vertical space.
+            }
         }
 
         Spacer(Modifier.height(8.dp))
-        OutlinedTextField(value = notes, onValueChange = { notes = it }, label = { Text("Notes") }, minLines = 3, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(
+            value = notes,
+            onValueChange = { notes = it },
+            label = { Text(if (cat == ItemCategory.NOTE) "Note content" else "Notes") },
+            minLines = if (cat == ItemCategory.NOTE) 6 else 3,
+            modifier = Modifier.fillMaxWidth().focusRequester(notesFocus)
+        )
         if (err.isNotEmpty()) Text(err, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(vertical = 4.dp))
         Spacer(Modifier.height(12.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -957,18 +1381,31 @@ private fun EditScreen(
                     cat == ItemCategory.CARD && !Regex("^\\d{12,16}$").matches(num) -> "Card number must be 12 to 16 digits."
                     cat == ItemCategory.CARD && !Regex("^(0?[1-9]|1[0-2])$").matches(mm) -> "Month must be 1 to 12."
                     cat == ItemCategory.CARD && !Regex("^(\\d\\d|20\\d\\d)$").matches(yy) -> "Enter the year as 2 or 4 digits."
+                    cat == ItemCategory.CARD && cvv.isNotEmpty() && !Regex("^\\d{3,4}$").matches(cvv) -> "CVV must be 3 or 4 digits."
                     cat == ItemCategory.BANK && acc.isBlank() && iban.isBlank() -> "Enter an account number or IBAN."
+                    cat == ItemCategory.NOTE && notes.isBlank() -> "Enter note text."
                     else -> ""
                 }
                 if (bad.isNotEmpty()) {
                     err = bad
                 } else {
+                    val cleanMm = if (cat == ItemCategory.CARD && mm.trim().length == 1) mm.trim().padStart(2, '0') else mm.trim()
                     onSave(
                         VaultItem(
-                            k = cat, n = nTrim, u = user.trim(), p = pass,
-                            b = bank.trim(), h = holder.trim(), num = num,
-                            mm = mm.trim(), yy = yy.trim(), cvv = cvv.trim(),
-                            acc = acc.trim(), iban = iban.trim(), t = notes.trim()
+                            k = cat,
+                            n = nTrim,
+                            u = if (cat == ItemCategory.LOGIN) user.trim() else "",
+                            p = if (cat == ItemCategory.LOGIN) pass else "",
+                            b = if (cat == ItemCategory.CARD || cat == ItemCategory.BANK) bank.trim() else "",
+                            h = if (cat == ItemCategory.CARD || cat == ItemCategory.BANK) holder.trim() else "",
+                            num = if (cat == ItemCategory.CARD) num else "",
+                            mm = if (cat == ItemCategory.CARD) cleanMm else "",
+                            yy = if (cat == ItemCategory.CARD) yy.trim() else "",
+                            cvv = if (cat == ItemCategory.CARD) cvv.trim() else "",
+                            acc = if (cat == ItemCategory.BANK) acc.trim() else "",
+                            iban = if (cat == ItemCategory.BANK) iban.trim() else "",
+                            t = notes.trim(),
+                            c = if (cat == ItemCategory.LOGIN) accountCat.trim() else ""
                         )
                     )
                 }
@@ -1005,12 +1442,19 @@ private fun SettingsScreen(
     notice: String,
     canUseBio: Boolean,
     bioEnabled: Boolean,
+    accountCategories: List<String>,
+    categoryCounts: Map<String, Int>,
+    onAddCategory: (String) -> Boolean,
+    onRemoveCategory: (String) -> Unit,
     onBack: () -> Unit,
     onToggleBio: (Boolean) -> Unit,
     onChangePassword: () -> Unit
 ) {
     var name by remember { mutableStateOf(store.defaultHolderName) }
     var nameSavedMsg by remember { mutableStateOf("") }
+    var newCat by remember { mutableStateOf("") }
+    var catErr by remember { mutableStateOf("") }
+    var armedRemoveCat by remember { mutableStateOf<String?>(null) }
     var autoLock by remember { mutableStateOf(store.autoLockMs) }
     var autoClear by remember { mutableStateOf(store.autoClearClipboard) }
     val options = listOf(
@@ -1042,6 +1486,81 @@ private fun SettingsScreen(
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Button(onClick = { store.defaultHolderName = name; nameSavedMsg = "Saved." }) { Text("Save name") }
                     if (nameSavedMsg.isNotEmpty()) Text(nameSavedMsg, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(14.dp)) {
+                Text("Account categories", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text("Organize accounts and filter them from the list. Removing a category moves its accounts to Uncategorized.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    OutlinedTextField(
+                        value = newCat,
+                        onValueChange = { newCat = it; catErr = "" },
+                        label = { Text("New category") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Button(onClick = {
+                        val clean = newCat.trim()
+                        when {
+                            clean.isEmpty() -> catErr = "Enter a category name."
+                            accountCategories.any { it.equals(clean, ignoreCase = true) } -> catErr = "Already exists."
+                            onAddCategory(clean) -> {
+                                newCat = ""
+                                catErr = ""
+                                armedRemoveCat = null
+                            }
+                            else -> catErr = "Could not add category."
+                        }
+                    }) { Text("Add") }
+                }
+                if (catErr.isNotEmpty()) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(catErr, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                }
+                Spacer(Modifier.height(8.dp))
+                if (accountCategories.isEmpty()) {
+                    Text("No custom categories yet.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                } else {
+                    accountCategories.forEachIndexed { idx, catName ->
+                        if (idx > 0) HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
+                        val count = categoryCounts[catName.lowercase()] ?: 0
+                        val armed = armedRemoveCat.equals(catName, ignoreCase = true)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(catName, fontWeight = FontWeight.Medium)
+                                Text(
+                                    "$count account${if (count == 1) "" else "s"}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            TextButton(onClick = {
+                                if (armed) {
+                                    armedRemoveCat = null
+                                    onRemoveCategory(catName)
+                                } else {
+                                    armedRemoveCat = catName
+                                }
+                            }) {
+                                Text(
+                                    if (armed) "Tap again to remove" else "Remove",
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
